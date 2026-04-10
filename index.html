@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Comparely — Text Diff Comparison</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    .diff-remove { background-color: #fecaca; border-radius: 2px; }
+    .diff-add { background-color: #bbf7d0; border-radius: 2px; }
+    .diff-remove-inline { background-color: #fecaca; text-decoration: line-through; border-radius: 2px; }
+    .diff-add-inline { background-color: #bbf7d0; border-radius: 2px; }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useMemo } = React;
+
+    /* ── Tokenizer ──────────────────────────────────────────────── */
+
+    function tokenize(text) {
+      if (!text) return [];
+      const tokens = [];
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const words = lines[i].split(/\s+/).filter(Boolean);
+        for (const w of words) tokens.push(w);
+        if (i < lines.length - 1) tokens.push('\n');
+      }
+      return tokens;
+    }
+
+    /* ── Word-level diff (LCS) ──────────────────────────────────── */
+
+    function computeDiff(oldTokens, newTokens) {
+      const m = oldTokens.length;
+      const n = newTokens.length;
+
+      const dp = [];
+      for (let i = 0; i <= m; i++) {
+        dp[i] = new Array(n + 1).fill(0);
+      }
+      for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+          if (oldTokens[i - 1] === newTokens[j - 1]) {
+            dp[i][j] = dp[i - 1][j - 1] + 1;
+          } else {
+            dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+          }
+        }
+      }
+
+      const ops = [];
+      let i = m, j = n;
+      while (i > 0 || j > 0) {
+        if (i > 0 && j > 0 && oldTokens[i - 1] === newTokens[j - 1]) {
+          ops.unshift({ type: 'equal', value: oldTokens[i - 1] });
+          i--; j--;
+        } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+          ops.unshift({ type: 'add', value: newTokens[j - 1] });
+          j--;
+        } else {
+          ops.unshift({ type: 'remove', value: oldTokens[i - 1] });
+          i--;
+        }
+      }
+      return ops;
+    }
+
+    /* ── Side-by-Side View ──────────────────────────────────────── */
+
+    function DiffSideBySide({ ops }) {
+      const left = [];
+      const right = [];
+
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        const isNewline = op.value === '\n';
+
+        if (op.type === 'equal') {
+          if (isNewline) {
+            left.push(<br key={`l-${i}`} />);
+            right.push(<br key={`r-${i}`} />);
+          } else {
+            left.push(<span key={`l-${i}`}>{op.value} </span>);
+            right.push(<span key={`r-${i}`}>{op.value} </span>);
+          }
+        } else if (op.type === 'remove') {
+          if (isNewline) {
+            left.push(<br key={`l-${i}`} />);
+          } else {
+            left.push(
+              <span key={`l-${i}`} className="diff-remove">{op.value}</span>
+            );
+            left.push(<span key={`ls-${i}`}> </span>);
+          }
+        } else {
+          if (isNewline) {
+            right.push(<br key={`r-${i}`} />);
+          } else {
+            right.push(
+              <span key={`r-${i}`} className="diff-add">{op.value}</span>
+            );
+            right.push(<span key={`rs-${i}`}> </span>);
+          }
+        }
+      }
+
+      return (
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+              Original
+            </div>
+            <div className="font-mono text-sm whitespace-pre-wrap p-4 bg-white border border-gray-200 rounded-lg min-h-[120px]">
+              {left}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+              Modified
+            </div>
+            <div className="font-mono text-sm whitespace-pre-wrap p-4 bg-white border border-gray-200 rounded-lg min-h-[120px]">
+              {right}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── Inline (Unified) View ──────────────────────────────────── */
+
+    function DiffInline({ ops }) {
+      const elements = [];
+
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (op.value === '\n') {
+          elements.push(<br key={i} />);
+          continue;
+        }
+        if (op.type === 'equal') {
+          elements.push(<span key={i}>{op.value} </span>);
+        } else if (op.type === 'remove') {
+          elements.push(
+            <span key={i} className="diff-remove-inline">{op.value}</span>
+          );
+          elements.push(<span key={`s-${i}`}> </span>);
+        } else {
+          elements.push(
+            <span key={i} className="diff-add-inline">{op.value}</span>
+          );
+          elements.push(<span key={`s-${i}`}> </span>);
+        }
+      }
+
+      return (
+        <div className="font-mono text-sm whitespace-pre-wrap p-4 bg-white border border-gray-200 rounded-lg min-h-[120px]">
+          {elements}
+        </div>
+      );
+    }
+
+    /* ── App ────────────────────────────────────────────────────── */
+
+    function App() {
+      const [original, setOriginal] = useState('');
+      const [modified, setModified] = useState('');
+      const [viewMode, setViewMode] = useState('side-by-side');
+
+      const diff = useMemo(() => {
+        return computeDiff(tokenize(original), tokenize(modified));
+      }, [original, modified]);
+
+      const summary = useMemo(() => {
+        let added = 0, removed = 0;
+        for (const op of diff) {
+          if (op.value === '\n') continue;
+          if (op.type === 'add') added++;
+          if (op.type === 'remove') removed++;
+        }
+        return { added, removed };
+      }, [diff]);
+
+      const hasInput = original.length > 0 || modified.length > 0;
+
+      return (
+        <div className="max-w-6xl mx-auto px-4 py-8">
+          <h1 className="text-2xl font-bold text-center text-gray-800 mb-8">
+            Comparely
+          </h1>
+
+          {/* Text inputs */}
+          <div className="grid grid-cols-2 gap-4 mb-6">
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-2">
+                Original
+              </label>
+              <textarea
+                className="w-full h-48 p-3 border border-gray-300 rounded-lg font-mono text-sm resize-y focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-blue-400"
+                placeholder="Paste original text here..."
+                value={original}
+                onChange={(e) => setOriginal(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-2">
+                Modified
+              </label>
+              <textarea
+                className="w-full h-48 p-3 border border-gray-300 rounded-lg font-mono text-sm resize-y focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-blue-400"
+                placeholder="Paste modified text here..."
+                value={modified}
+                onChange={(e) => setModified(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* View mode toggle */}
+          <div className="flex justify-center mb-6">
+            <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+              <button
+                className={`px-4 py-2 text-sm font-medium transition-colors ${
+                  viewMode === 'side-by-side'
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-white text-gray-700 hover:bg-gray-50'
+                }`}
+                onClick={() => setViewMode('side-by-side')}
+              >
+                Side-by-Side
+              </button>
+              <button
+                className={`px-4 py-2 text-sm font-medium transition-colors ${
+                  viewMode === 'inline'
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-white text-gray-700 hover:bg-gray-50'
+                }`}
+                onClick={() => setViewMode('inline')}
+              >
+                Inline
+              </button>
+            </div>
+          </div>
+
+          {/* Diff output */}
+          {hasInput && (
+            <>
+              {viewMode === 'side-by-side' ? (
+                <DiffSideBySide ops={diff} />
+              ) : (
+                <DiffInline ops={diff} />
+              )}
+
+              <p className="mt-4 text-sm text-gray-400 text-center">
+                {summary.removed} word{summary.removed !== 1 ? 's' : ''} removed,{' '}
+                {summary.added} word{summary.added !== 1 ? 's' : ''} added
+              </p>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    /* ── Mount ──────────────────────────────────────────────────── */
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
